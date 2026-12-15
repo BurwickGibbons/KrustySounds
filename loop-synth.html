@@ -36,6 +36,23 @@ input[type=file]{display:none}
 #pos{font-variant-numeric:tabular-nums;color:var(--ac2);min-width:110px}
 .meterwrap{height:6px;background:#0b0c11;border-radius:3px;overflow:hidden;flex:1;min-width:120px}
 #meter{height:100%;width:0;background:var(--ac2)}
+.lvl{height:100%;width:0;background:var(--ac2)}
+.tmeter{width:70px;height:6px;background:#0b0c11;border-radius:3px;overflow:hidden}
+.meterwrap.big{height:10px}
+.mini{font-size:12px;color:var(--mu)}
+.fxbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.fxbar select{width:auto}
+.fxgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px;margin-top:10px}
+.fx{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:#0f1118}
+.fx:not(.on) .ctl{opacity:.5}
+.fx.on{border-color:#4b3c8a;background:#141228}
+.fxh{display:flex;gap:6px;align-items:center;font-weight:600;font-size:13px;margin-bottom:6px;cursor:pointer}
+.fxh .ind{margin-left:auto;font-weight:400;font-size:11px;color:var(--mu);font-variant-numeric:tabular-nums}
+.fxh .ind.open{color:var(--ac2)}
+.fx .ctl{margin-bottom:4px}
+.fx .ctl label{font-size:12px;margin-bottom:0}
+.fx select{padding:4px 6px}
+input[type=range].pan{width:80px}
 </style>
 <main>
 <h1>Voice Loop Studio</h1>
@@ -61,7 +78,7 @@ input[type=file]{display:none}
       </select></div>
     <div class="ctl"><label>Snap timing</label>
       <select id="snap"><option value="0">Off</option><option value="1">Quarter note</option><option value="0.5">Eighth note</option><option value="0.25" selected>Sixteenth note</option></select></div>
-    <div class="ctl"><label>Noise gate <span id="vGate"></span></label><input id="gate" type="range" min="1" max="40" value="8"></div>
+    <div class="ctl" title="How loud a sound must be before it is turned into a note or hit. Each layer's audio noise gate is in its FX panel."><label>Note detection threshold <span id="vGate"></span></label><input id="gate" type="range" min="1" max="40" value="8"></div>
   </div>
   <div class="row" style="margin-top:12px"><button id="detect" class="sm">Detect key from my layers</button><span id="keyInfo" style="color:var(--mu);font-size:13px"></span></div>
 </section>
@@ -86,10 +103,19 @@ input[type=file]{display:none}
   <h2>Layers</h2>
   <div id="layers"><div style="color:var(--mu)">No layers yet.</div></div>
   <div class="row" style="margin-top:12px">
-    <div class="ctl" style="width:200px"><label>Master <span id="vMaster"></span></label><input id="mvol" type="range" min="0" max="100" value="80"></div>
     <button id="exp">Export mix</button>
     <button id="clear">Clear all</button>
   </div>
+</section>
+
+<section class="card">
+  <h2>Master</h2>
+  <div class="row">
+    <div class="ctl" style="width:220px"><label>Master volume <span id="vMaster"></span></label><input id="mvol" type="range" min="0" max="100" value="80"></div>
+    <div style="flex:1;min-width:180px"><div class="mini" style="display:flex;justify-content:space-between"><span>Output</span><span id="mDb">-inf dB</span></div><div class="meterwrap big"><div id="mMeter" class="lvl"></div></div></div>
+    <button id="mReset" class="sm">Reset master</button>
+  </div>
+  <div id="masterFx"></div>
 </section>
 </main>
 
@@ -109,27 +135,206 @@ const defOct=i=>({lead:12,bass:-12,pluck:12,keys:12,pad:0})[i]||0;
 function fillInst(sel){INST.forEach(([g,list])=>{const og=document.createElement('optgroup');og.label=g;list.forEach(([v,t])=>{const o=document.createElement('option');o.value=v;o.textContent=t;og.appendChild(o)});sel.appendChild(og)})}
 fillInst($('newInst'));
 
+/* ---------------- effects ---------------- */
+// Each param: [key, label, min (or list of [value,label] for a menu), max, step, unit, default]
+const SYNC=[[.25,'1/16'],[.5,'1/8'],[.75,'Dotted 1/8'],[1,'1/4'],[1.5,'Dotted 1/4'],[2,'1/2'],[4,'1 bar']];
+const FXDEF={
+  gate:{name:'Noise gate',p:[['thr','Threshold',-80,0,1,' dB',-45],['att','Attack',.1,50,.1,' ms',1],['hold','Hold',0,500,5,' ms',50],['rel','Release',5,1000,5,' ms',120],['range','Reduction',-80,0,1,' dB',-80]]},
+  eq:{name:'EQ',p:[['hp','Low cut',20,1000,5,' Hz',20],['low','Low (120 Hz)',-15,15,.5,' dB',0],['mid','Mid',-15,15,.5,' dB',0],['midF','Mid freq',200,6000,10,' Hz',1000],['high','High (8 kHz)',-15,15,.5,' dB',0]]},
+  comp:{name:'Compressor',p:[['thr','Threshold',-60,0,1,' dB',-18],['ratio','Ratio',1,20,.5,':1',4],['att','Attack',0,200,1,' ms',10],['rel','Release',10,1000,5,' ms',150],['knee','Knee',0,40,1,' dB',6],['gain','Makeup',0,24,.5,' dB',3]]},
+  drive:{name:'Saturation',p:[['amt','Drive',0,100,1,'%',30],['tone','Tone',500,16000,100,' Hz',8000],['mix','Mix',0,100,1,'%',100]]},
+  chorus:{name:'Chorus',p:[['rate','Rate',.05,5,.05,' Hz',.8],['depth','Depth',0,100,1,'%',40],['mix','Mix',0,100,1,'%',40]]},
+  delay:{name:'Delay',p:[['time','Time',SYNC,0,0,'',.75],['fb','Feedback',0,90,1,'%',35],['tone','Tone',500,16000,100,' Hz',5000],['mix','Mix',0,100,1,'%',25]]},
+  reverb:{name:'Reverb',p:[['size','Decay',.3,8,.1,' s',2],['pre','Pre-delay',0,150,1,' ms',15],['damp','Damping',1000,16000,100,' Hz',8000],['mix','Mix',0,100,1,'%',25]]},
+  limit:{name:'Limiter',p:[['gain','Input gain',0,18,.5,' dB',0],['ceil','Ceiling',-12,0,.1,' dB',-1]]}
+};
+const TRACK_FX=['gate','eq','comp','drive','chorus','delay','reverb'];
+const MASTER_FX=['eq','comp','drive','reverb','limit'];
+function defFx(kinds){const f={pan:0};kinds.forEach(k=>{const o={on:false};FXDEF[k].p.forEach(p=>o[p[0]]=p[6]);f[k]=o});return f}
+const PRESETS={
+  'Clean vocal':{gate:{on:true,thr:-48},eq:{on:true,hp:100,mid:-2,midF:400,high:3},comp:{on:true,thr:-22,ratio:3,att:8,rel:120,gain:4},reverb:{on:true,size:1.6,mix:18}},
+  'Punchy drums':{eq:{on:true,low:3,high:2},comp:{on:true,thr:-22,ratio:6,att:20,rel:120,gain:5},drive:{on:true,amt:25,mix:40}},
+  'Tight bass':{eq:{on:true,hp:35,low:2,mid:-3,midF:300},comp:{on:true,thr:-20,ratio:5,att:15,gain:4},drive:{on:true,amt:20,mix:50}},
+  'Wide and spacey':{chorus:{on:true,mix:45},delay:{on:true,time:.75,fb:45,mix:28},reverb:{on:true,size:4.5,mix:40}},
+  'Lo-fi':{eq:{on:true,hp:250,high:-9},drive:{on:true,amt:60,tone:3500},comp:{on:true,thr:-25,ratio:5,gain:5}}
+};
+function applyPreset(fx,kinds,name){const d=defFx(kinds),p=PRESETS[name]||{};for(const k in p)if(d[k])Object.assign(d[k],p[k]);kinds.forEach(k=>fx[k]=d[k])}
+const masterDefaults=()=>{const f=defFx(MASTER_FX);Object.assign(f.comp,{on:true,thr:-14,ratio:5,knee:12,att:3,rel:150,gain:0});f.limit.on=true;return f};
+const dbG=d=>Math.pow(10,d/20);
+
+const GATE_SRC=`class G extends AudioWorkletProcessor{
+static get parameterDescriptors(){return[{name:'thr',defaultValue:-45},{name:'att',defaultValue:1},{name:'hold',defaultValue:50},{name:'rel',defaultValue:120},{name:'range',defaultValue:-80}]}
+constructor(){super();this.env=0;this.g=0;this.h=0;this.open=false;this.c=0;this.last=null}
+process(I,O,P){const i=I[0],o=O[0];if(!i||!i.length)return true;
+const sr=sampleRate,thr=Math.pow(10,P.thr[0]/20),fl=Math.pow(10,P.range[0]/20),
+aC=1-Math.exp(-1/(Math.max(.05,P.att[0])*.001*sr)),rC=1-Math.exp(-1/(Math.max(1,P.rel[0])*.001*sr)),hN=P.hold[0]*.001*sr,eR=1-Math.exp(-1/(.01*sr)),n=i[0].length;
+for(let k=0;k<n;k++){let m=0;for(let ch=0;ch<i.length;ch++){const a=Math.abs(i[ch][k]);if(a>m)m=a}
+this.env=m>this.env?m:this.env+(m-this.env)*eR;
+if(this.env>thr){this.open=true;this.h=hN}else if(this.env<thr*.7){if(this.h>0)this.h--;else this.open=false}
+const tg=this.open?1:fl;this.g+=(tg-this.g)*(tg>this.g?aC:rC);
+for(let ch=0;ch<o.length;ch++)o[ch][k]=i[Math.min(ch,i.length-1)][k]*this.g}
+this.c+=n;if(this.c>=2048){this.c=0;if(this.open!==this.last){this.last=this.open;this.port.postMessage(this.open)}}
+return true}}
+registerProcessor('ns-gate',G);`;
+async function loadGate(c){
+  if(!c.audioWorklet)return;
+  try{await c.audioWorklet.addModule(URL.createObjectURL(new Blob([GATE_SRC],{type:'application/javascript'})));c.__gate=true}
+  catch(e){try{await c.audioWorklet.addModule('data:application/javascript,'+encodeURIComponent(GATE_SRC));c.__gate=true}catch(e2){}}
+}
+const irCache=new WeakMap();
+function makeIR(c,size){
+  let m=irCache.get(c);if(!m){m=new Map();irCache.set(c,m)}
+  const key=size.toFixed(1);if(m.has(key))return m.get(key);
+  const sr=c.sampleRate,n=Math.ceil(sr*size),b=c.createBuffer(2,n,sr);
+  for(let ch=0;ch<2;ch++){const d=b.getChannelData(ch);for(let i=0;i<n;i++){const t=i/sr;d[i]=(Math.random()*2-1)*Math.exp(-6.9*t/size)*(t<.005?t/.005:1)}}
+  if(m.size>5)m.delete(m.keys().next().value);
+  m.set(key,b);return b;
+}
+const curveCache=new Map();
+function driveCurve(amt){
+  const key=Math.round(amt);if(curveCache.has(key))return curveCache.get(key);
+  const k=1+amt*.25,n=2048,cu=new Float32Array(n),nk=Math.tanh(k);
+  for(let i=0;i<n;i++){const x=i/(n-1)*2-1;cu[i]=Math.tanh(k*x)/nk}
+  curveCache.set(key,cu);return cu;
+}
+/* Builds gate > EQ > compressor > saturation > chorus > delay > reverb (> limiter) > pan > volume.
+   The same builder is used live and for the offline export, so the export sounds like playback. */
+function makeChain(c,fx,kinds,live,isMaster,bpmFn){
+  const set=(prm,v)=>{if(live)prm.setTargetAtTime(v,c.currentTime,.015);else prm.value=v};
+  const input=c.createGain(),B={},lfos=[];let cur=input;
+  const has=k=>kinds.includes(k);
+  const wrap=(k,pin,pout)=>{
+    const i=c.createGain(),o=c.createGain(),dry=c.createGain(),wet=c.createGain();
+    wet.gain.value=0;i.connect(dry);dry.connect(o);pout.connect(wet);wet.connect(o);
+    const b={pin,linked:false,
+      mix(on,m){
+        if(on&&!b.linked){i.connect(pin);b.linked=true}
+        else if(!on&&b.linked){try{i.disconnect(pin)}catch(e){}b.linked=false}
+        const a=on?m:0;set(dry.gain,Math.cos(a*Math.PI/2));set(wet.gain,Math.sin(a*Math.PI/2));
+      }};
+    cur.connect(i);cur=o;B[k]=b;return b;
+  };
+  if(has('gate')){
+    let n;
+    if(c.__gate){n=new AudioWorkletNode(c,'ns-gate');n.port.onmessage=e=>{B.gate.open=e.data}}
+    else n=c.createGain();
+    wrap('gate',n,n).node=n;
+  }
+  if(has('eq')){
+    const f=t=>{const b=c.createBiquadFilter();b.type=t;return b};
+    const hp=f('highpass'),ls=f('lowshelf'),pk=f('peaking'),hs=f('highshelf');
+    hp.Q.value=.7;ls.frequency.value=120;pk.Q.value=1;hs.frequency.value=8000;
+    hp.connect(ls);ls.connect(pk);pk.connect(hs);
+    Object.assign(wrap('eq',hp,hs),{hp,ls,pk,hs});
+  }
+  if(has('comp')){
+    const cp=c.createDynamicsCompressor(),mk=c.createGain();cp.connect(mk);
+    Object.assign(wrap('comp',cp,mk),{cp,mk});
+  }
+  if(has('drive')){
+    const ws=c.createWaveShaper(),lp=c.createBiquadFilter(),pg=c.createGain();
+    ws.oversample='4x';lp.type='lowpass';ws.connect(lp);lp.connect(pg);
+    Object.assign(wrap('drive',ws,pg),{ws,lp,pg});
+  }
+  if(has('chorus')){
+    const ci=c.createGain(),co=c.createGain(),lfo=c.createOscillator(),ds=[];
+    lfo.type='sine';
+    [[.012,1,-.8],[.019,-1,.8]].forEach(([base,sign,pan])=>{
+      const d=c.createDelay(.1),dg=c.createGain(),p=c.createStereoPanner();
+      d.delayTime.value=base;p.pan.value=pan;lfo.connect(dg);dg.connect(d.delayTime);
+      ci.connect(d);d.connect(p);p.connect(co);ds.push({dg,sign});
+    });
+    lfo.start();lfos.push(lfo);
+    Object.assign(wrap('chorus',ci,co),{lfo,ds});
+  }
+  if(has('delay')){
+    const dl=c.createDelay(4),lp=c.createBiquadFilter(),fb=c.createGain();
+    lp.type='lowpass';dl.connect(lp);lp.connect(fb);fb.connect(dl);
+    Object.assign(wrap('delay',dl,lp),{dl,lp,fb});
+  }
+  if(has('reverb')){
+    const pre=c.createDelay(1),cv=c.createConvolver(),lp=c.createBiquadFilter();
+    lp.type='lowpass';pre.connect(cv);cv.connect(lp);
+    Object.assign(wrap('reverb',pre,lp),{pre,cv,lp,size:0,timer:null});
+  }
+  if(has('limit')){
+    const ig=c.createGain(),lm=c.createDynamicsCompressor();
+    lm.ratio.value=20;lm.knee.value=0;lm.attack.value=.001;lm.release.value=.08;ig.connect(lm);
+    Object.assign(wrap('limit',ig,lm),{ig,lm});
+  }
+  let pan=null;
+  if(!isMaster){pan=c.createStereoPanner();cur.connect(pan);cur=pan}
+  const vol=c.createGain(),an=c.createAnalyser();an.fftSize=512;
+  cur.connect(vol);vol.connect(an);
+  function apply(){
+    const bpm=bpmFn();
+    if(B.gate){const p=fx.gate,n=B.gate.node;
+      if(n.parameters){['thr','att','hold','rel','range'].forEach(k=>set(n.parameters.get(k),p[k]))}
+      B.gate.mix(p.on,1);if(!p.on)B.gate.open=null}
+    if(B.eq){const p=fx.eq,b=B.eq;
+      set(b.hp.frequency,p.hp);set(b.ls.gain,p.low);set(b.pk.gain,p.mid);set(b.pk.frequency,p.midF);set(b.hs.gain,p.high);b.mix(p.on,1)}
+    if(B.comp){const p=fx.comp,b=B.comp;
+      set(b.cp.threshold,p.thr);set(b.cp.ratio,p.ratio);set(b.cp.attack,p.att/1000);set(b.cp.release,p.rel/1000);set(b.cp.knee,p.knee);set(b.mk.gain,dbG(p.gain));b.mix(p.on,1)}
+    if(B.drive){const p=fx.drive,b=B.drive,k=1+p.amt*.25;
+      b.ws.curve=driveCurve(p.amt);set(b.lp.frequency,p.tone);set(b.pg.gain,Math.pow(Math.tanh(k)/k,.6));b.mix(p.on,p.mix/100)}
+    if(B.chorus){const p=fx.chorus,b=B.chorus;
+      set(b.lfo.frequency,p.rate);b.ds.forEach(d=>set(d.dg.gain,d.sign*.006*p.depth/100));b.mix(p.on,p.mix/100)}
+    if(B.delay){const p=fx.delay,b=B.delay;
+      set(b.dl.delayTime,Math.min(3.99,p.time*60/bpm));set(b.fb.gain,p.fb/100);set(b.lp.frequency,p.tone);b.mix(p.on,p.mix/100)}
+    if(B.reverb){const p=fx.reverb,b=B.reverb;
+      set(b.pre.delayTime,p.pre/1000);set(b.lp.frequency,p.damp);
+      if(p.on&&b.size!==p.size){
+        const go=()=>{b.cv.buffer=makeIR(c,p.size);b.size=p.size};
+        if(!live||!b.cv.buffer)go();else{clearTimeout(b.timer);b.timer=setTimeout(go,120)}
+      }
+      b.mix(p.on,p.mix/100)}
+    if(B.limit){const p=fx.limit,b=B.limit;
+      set(b.ig.gain,dbG(p.gain));set(b.lm.threshold,p.ceil);b.mix(p.on,1)}
+    if(pan)set(pan.pan,fx.pan||0);
+  }
+  apply();
+  return {input,output:vol,an,B,apply,
+    setVol(v){set(vol.gain,v)},
+    dispose(){
+      try{vol.disconnect()}catch(e){}
+      lfos.forEach(o=>{try{o.stop()}catch(e){}});
+      if(B.gate&&B.gate.node.port)B.gate.node.port.onmessage=null;
+    }};
+}
+function fxTail(fx){
+  let t=0;
+  if(fx.reverb&&fx.reverb.on)t=Math.max(t,fx.reverb.size+fx.reverb.pre/1000);
+  if(fx.delay&&fx.delay.on)t=Math.max(t,fx.delay.time*60/getBpm()*Math.min(12,1+Math.log(.001)/Math.log(Math.max(.01,fx.delay.fb/100))));
+  return t;
+}
+
 /* ---------------- audio context ---------------- */
-let ac=null,master,comp,bus,clickOut;
+let ac=null,mch,bus,clickOut,ctxReady=Promise.resolve();
+const masterFx=masterDefaults();
+const liveBpm=()=>T.on?T.bpm:getBpm();
 function ensureCtx(){
   if(!ac){
     ac=new (window.AudioContext||window.webkitAudioContext)();
-    master=ac.createGain();master.gain.value=.8;
-    comp=ac.createDynamicsCompressor();comp.threshold.value=-14;comp.knee.value=12;comp.ratio.value=5;comp.attack.value=.003;comp.release.value=.15;
-    master.connect(comp);comp.connect(ac.destination);
-    bus=ac.createGain();bus.connect(master);
-    clickOut=ac.createGain();clickOut.gain.value=.5;clickOut.connect(bus);
+    ctxReady=loadGate(ac);
+    mch=makeChain(ac,masterFx,MASTER_FX,true,true,liveBpm);
+    mch.output.connect(ac.destination);
+    bus=mch.input;
+    clickOut=newClick();
     applyMaster();
   }
   if(ac.state==='suspended')ac.resume();
 }
-function applyMaster(){if(master)master.gain.value=$('mvol').value/100}
-function swapBus(){
-  const old=bus;old.gain.setTargetAtTime(0,ac.currentTime,.01);
-  setTimeout(()=>{try{old.disconnect()}catch(e){}},500);
-  bus=ac.createGain();bus.connect(master);
-  clickOut.disconnect();clickOut.connect(bus);
-  layers.forEach(L=>{L.g.disconnect();L.g.connect(bus)});
+function newClick(){const g=ac.createGain();g.gain.value=.5;g.connect(ac.destination);return g}
+function applyMaster(){if(mch)mch.setVol($('mvol').value/100)}
+function updateGains(){
+  const solo=layers.some(l=>l.solo);
+  layers.forEach(L=>{if(L.chain)L.chain.setVol(!L.mute&&(!solo||L.solo)?L.vol:0)});
+}
+// On stop, notes that were already scheduled are faded out, but effect tails (reverb, delay) ring on.
+function cutScheduled(){
+  const now=ac.currentTime,fade=g=>{g.gain.setTargetAtTime(0,now,.01);setTimeout(()=>{try{g.disconnect()}catch(e){}},400)};
+  layers.forEach(L=>{fade(L.src);L.src=ac.createGain();L.src.connect(L.chain.input)});
+  fade(clickOut);clickOut=newClick();
 }
 
 /* ---------------- instruments ---------------- */
@@ -207,7 +412,7 @@ function scheduleRange(c,outFor,clickDst,b0,b1,t0,bpm,withClicks){
     }
   }
   layers.forEach(L=>{
-    if(L.mute||!L.ready)return;
+    if(!L.ready)return;
     const out=outFor(L);if(!out)return;
     const len=L.len,k0=Math.max(0,Math.floor(b0/len)),k1=Math.floor((b1-1e-9)/len);
     if(L.inst==='voice'){
@@ -237,7 +442,7 @@ function tick(){
   if(!T.on)return;
   const nowB=curBeat(),target=nowB+.25*T.bpm/60;
   if(target>T.sched){
-    scheduleRange(ac,L=>L.g,clickOut,T.sched,target,T.t0,T.bpm,true);
+    scheduleRange(ac,L=>L.src,clickOut,T.sched,target,T.t0,T.bpm,true);
     T.sched=target;
   }
   if(T.rec&&nowB>=T.rec.len+.2)finishRecord();
@@ -251,7 +456,7 @@ function startTransport(count){
 }
 function stopTransport(){
   if(!T.on)return;
-  T.on=false;clearInterval(T.timer);swapBus();
+  T.on=false;clearInterval(T.timer);cutScheduled();
   $('play').textContent='Play';$('pos').textContent='Stopped';
 }
 $('play').addEventListener('click',()=>{
@@ -262,6 +467,7 @@ $('play').addEventListener('click',()=>{
 $('bpm').addEventListener('input',()=>{
   $('vBpm').textContent=$('bpm').value+' BPM';
   if(T.on&&!T.rec){const pos=curBeat();T.bpm=getBpm();T.t0=ac.currentTime-pos*60/T.bpm}
+  if(ac){layers.forEach(L=>L.chain&&L.chain.apply());mch.apply()}
 });
 $('len').addEventListener('input',()=>{$('vLen').textContent=$('len').value+' beats'});
 $('nudge').addEventListener('input',()=>{$('vNudge').textContent=$('nudge').value+' ms'});
@@ -442,10 +648,11 @@ $('detect').addEventListener('click',detectKey);
 
 /* ---------------- adding layers ---------------- */
 async function addLayer(buf,sr,recBpm,len,name,inst){
-  ensureCtx();
-  const L={id:nextId++,name,inst,oct:defOct(inst),vol:.8,mute:false,buf,sr,recBpm,len,ev:[],ready:false,g:ac.createGain()};
-  L.g.gain.value=L.vol;L.g.connect(bus);
-  layers.push(L);renderLayers();
+  ensureCtx();await ctxReady;
+  const L={id:nextId++,name,inst,oct:defOct(inst),vol:.8,mute:false,solo:false,buf,sr,recBpm,len,ev:[],ready:false,fx:defFx(TRACK_FX),fxOpen:false};
+  L.chain=makeChain(ac,L.fx,TRACK_FX,true,false,liveBpm);L.chain.output.connect(bus);
+  L.src=ac.createGain();L.src.connect(L.chain.input);
+  layers.push(L);updateGains();renderLayers();
   await analyze(L);rebuild(L);
   setStatus('Added "'+name+'": '+L.ev.length+(catOf(inst)==='drum'?' hits.':' notes.'));
   return L;
@@ -540,6 +747,38 @@ $('demoB').addEventListener('click',async()=>{
 });
 
 /* ---------------- layer UI ---------------- */
+const el=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e};
+function fmtVal(v,unit,step){
+  if(unit===' Hz'&&v>=1000)return (v/1000).toFixed(v>=10000?0:1)+' kHz';
+  return (step<.1?v.toFixed(2):step<1?v.toFixed(1):Math.round(v))+unit;
+}
+// Builds the effect modules for a track or the master. Moving any control on an effect switches it on.
+function fxPanel(fx,kinds,onChange,refs){
+  const grid=el('div','fxgrid');
+  kinds.forEach(k=>{
+    const d=FXDEF[k],st=fx[k],box=el('div','fx'+(st.on?' on':''));
+    const hd=el('label','fxh'),cb=el('input'),ind=el('span','ind');
+    cb.type='checkbox';cb.checked=st.on;hd.append(cb,el('span',null,d.name),ind);box.append(hd);
+    refs[k]=ind;
+    const turnOn=()=>{if(!st.on){st.on=true;cb.checked=true;box.classList.add('on')}};
+    cb.onchange=()=>{st.on=cb.checked;box.classList.toggle('on',st.on);if(!st.on)ind.textContent='';onChange()};
+    d.p.forEach(([pk,lab,mn,mx,step,unit])=>{
+      const ctl=el('div','ctl'),l=el('label',null,lab),v=el('span');l.append(v);ctl.append(l);
+      if(Array.isArray(mn)){
+        const sel=el('select');mn.forEach(([val,t])=>{const o=el('option',null,t);o.value=val;sel.append(o)});
+        sel.value=String(st[pk]);sel.onchange=()=>{st[pk]=+sel.value;turnOn();onChange()};ctl.append(sel);
+      }else{
+        const r=el('input');r.type='range';r.min=mn;r.max=mx;r.step=step;r.value=st[pk];
+        const show=()=>{v.textContent=fmtVal(st[pk],unit,step)};show();
+        r.oninput=()=>{st[pk]=+r.value;show();turnOn();onChange()};ctl.append(r);
+      }
+      box.append(ctl);
+    });
+    grid.append(box);
+  });
+  return grid;
+}
+const activeFx=(fx,kinds)=>kinds.filter(k=>fx[k].on).length;
 function renderLayers(){
   const box=$('layers');box.innerHTML='';
   if(!layers.length){const d=document.createElement('div');d.style.color='var(--mu)';d.textContent='No layers yet.';box.appendChild(d);return}
@@ -551,21 +790,56 @@ function renderLayers(){
     const oc=document.createElement('select');oc.style.width='84px';
     [[-24,'-2 oct'],[-12,'-1 oct'],[0,'0 oct'],[12,'+1 oct'],[24,'+2 oct']].forEach(([v,t])=>{const o=document.createElement('option');o.value=v;o.textContent=t;oc.appendChild(o)});
     oc.value=L.oct;oc.style.display=catOf(L.inst)==='pitched'?'':'none';
-    const vol=document.createElement('input');vol.type='range';vol.min=0;vol.max=100;vol.value=L.vol*100;vol.style.width='110px';
+    const vol=document.createElement('input');vol.type='range';vol.min=0;vol.max=100;vol.value=L.vol*100;vol.style.width='110px';vol.title='Volume';
+    const pan=el('input','pan');pan.type='range';pan.min=-100;pan.max=100;pan.value=Math.round(L.fx.pan*100);
+    const panLbl=()=>{const p=Math.round(L.fx.pan*100);pan.title='Pan: '+(p===0?'centre':Math.abs(p)+'% '+(p<0?'left':'right'))+' (double-click to centre)'};panLbl();
     const mu=document.createElement('button');mu.className='sm'+(L.mute?' on':'');mu.textContent='Mute';
+    const so=el('button','sm'+(L.solo?' on':''),'Solo');
+    const fxb=el('button','sm'+(L.fxOpen?' on':''));
+    const fxLbl=()=>{const n=activeFx(L.fx,TRACK_FX);fxb.textContent='FX'+(n?' ('+n+')':'')};fxLbl();
     const del=document.createElement('button');del.className='sm';del.textContent='Remove';
+    const mt=el('div','tmeter'),lv=el('div','lvl');mt.append(lv);mt.title='Track level';
     const info=document.createElement('span');info.style.cssText='color:var(--mu);font-size:12px';info.textContent=L.len+' beats';
-    head.append(nm,sel,oc,vol,mu,del,info);
+    head.append(nm,sel,oc,el('span','mini','Vol'),vol,el('span','mini','Pan'),pan,mu,so,fxb,del,mt,info);
     const cv=document.createElement('canvas');cv.style.cssText='width:100%;height:58px;display:block;border-radius:8px;background:#0b0c11';
-    L.cv=cv;card.append(head,cv);box.appendChild(card);
+    L.cv=cv;card.append(head,cv);
+    // effects panel
+    const fxWrap=el('div');fxWrap.style.display=L.fxOpen?'':'none';
+    const refs={};
+    const changed=()=>{L.chain.apply();fxLbl()};
+    const bar=el('div','fxbar'),pre=el('select');
+    pre.append(el('option',null,'Load a preset…'));Object.keys(PRESETS).forEach(n=>{const o=el('option',null,n);o.value=n;pre.append(o)});
+    const rst=el('button','sm','Reset effects'),cpy=el('button','sm','Copy effects to all layers');
+    bar.append(el('span','mini',L.name+' effects'),pre,rst,cpy);
+    const redraw=()=>{fxWrap.innerHTML='';fxWrap.append(bar,fxPanel(L.fx,TRACK_FX,changed,refs));L.chain.apply();fxLbl()};
+    pre.onchange=()=>{if(PRESETS[pre.value])applyPreset(L.fx,TRACK_FX,pre.value);pre.selectedIndex=0;redraw()};
+    rst.onclick=()=>{applyPreset(L.fx,TRACK_FX,'');redraw()};
+    cpy.onclick=()=>{layers.forEach(o=>{if(o===L)return;TRACK_FX.forEach(k=>o.fx[k]=JSON.parse(JSON.stringify(L.fx[k])));o.chain.apply()});renderLayers();setStatus('Copied '+L.name+' effects to every layer.')};
+    redraw();
+    L.ui={lv,refs};
+    card.append(fxWrap);box.appendChild(card);
     sel.onchange=()=>{L.inst=sel.value;L.oct=defOct(L.inst);oc.value=L.oct;oc.style.display=catOf(L.inst)==='pitched'?'':'none';rebuild(L)};
     oc.onchange=()=>{L.oct=+oc.value};
-    vol.oninput=()=>{L.vol=vol.value/100;L.g.gain.value=L.vol};
-    mu.onclick=()=>{L.mute=!L.mute;mu.classList.toggle('on',L.mute)};
-    del.onclick=()=>{try{L.g.disconnect()}catch(e){}layers.splice(layers.indexOf(L),1);renderLayers()};
+    vol.oninput=()=>{L.vol=vol.value/100;updateGains()};
+    pan.oninput=()=>{L.fx.pan=pan.value/100;panLbl();L.chain.apply()};
+    pan.ondblclick=()=>{pan.value=0;pan.oninput()};
+    mu.onclick=()=>{L.mute=!L.mute;mu.classList.toggle('on',L.mute);updateGains()};
+    so.onclick=()=>{L.solo=!L.solo;so.classList.toggle('on',L.solo);updateGains()};
+    fxb.onclick=()=>{L.fxOpen=!L.fxOpen;fxb.classList.toggle('on',L.fxOpen);fxWrap.style.display=L.fxOpen?'':'none'};
+    del.onclick=()=>{removeLayer(L);layers.splice(layers.indexOf(L),1);updateGains();renderLayers()};
   });
 }
-$('clear').addEventListener('click',()=>{layers.forEach(L=>{try{L.g.disconnect()}catch(e){}});layers.length=0;renderLayers()});
+function removeLayer(L){try{L.src.disconnect()}catch(e){}L.chain.dispose()}
+$('clear').addEventListener('click',()=>{layers.forEach(removeLayer);layers.length=0;renderLayers()});
+
+/* master UI */
+const masterRefs={};
+function renderMaster(){
+  const box=$('masterFx');box.innerHTML='';
+  box.append(fxPanel(masterFx,MASTER_FX,()=>{if(mch)mch.apply()},masterRefs));
+}
+$('mReset').addEventListener('click',()=>{const d=masterDefaults();MASTER_FX.forEach(k=>masterFx[k]=d[k]);renderMaster();if(mch)mch.apply()});
+renderMaster();
 
 function drawLayer(L){
   const cv=L.cv;if(!cv)return;
@@ -609,8 +883,31 @@ function frame(){
   }
   const lv=T.rec?Math.min(1,T.rec.level*6):0;meterV+=(lv-meterV)*.4;
   $('meter').style.width=(meterV*100)+'%';
+  if(ac)updateMeters();
 }
 requestAnimationFrame(frame);
+
+/* level meters and effect readouts */
+const mBuf=new Float32Array(512);
+function peakOf(an){an.getFloatTimeDomainData(mBuf);let m=0;for(let i=0;i<mBuf.length;i++){const a=Math.abs(mBuf[i]);if(a>m)m=a}return m}
+function showLevel(bar,obj,pk){
+  obj.mv=Math.max(pk,(obj.mv||0)*.88);
+  const db=20*Math.log10(obj.mv+1e-9),w=Math.max(0,Math.min(1,(db+60)/60));
+  bar.style.width=(w*100)+'%';bar.style.background=db>-1?'#d94b5a':db>-9?'var(--warn)':'var(--ac2)';
+  return db;
+}
+const grText=cp=>{const r=cp.reduction;const v=typeof r==='number'?r:r&&r.value||0;return v<-.1?'GR '+v.toFixed(1)+' dB':'GR 0 dB'};
+function readouts(B,fx,refs){
+  if(refs.gate&&B.gate){if(fx.gate.on&&B.gate.open!=null){refs.gate.textContent=B.gate.open?'open':'closed';refs.gate.classList.toggle('open',B.gate.open)}else if(!ac.__gate&&fx.gate.on)refs.gate.textContent='not supported'}
+  if(refs.comp&&B.comp)refs.comp.textContent=fx.comp.on?grText(B.comp.cp):'';
+  if(refs.limit&&B.limit)refs.limit.textContent=fx.limit.on?grText(B.limit.lm):'';
+}
+function updateMeters(){
+  layers.forEach(L=>{if(!L.ui||!L.chain)return;showLevel(L.ui.lv,L,peakOf(L.chain.an));readouts(L.chain.B,L.fx,L.ui.refs)});
+  const db=showLevel($('mMeter'),mch,peakOf(mch.an));
+  $('mDb').textContent=db<-59?'-inf dB':db.toFixed(1)+' dB';
+  readouts(mch.B,masterFx,masterRefs);
+}
 
 /* ---------------- export ---------------- */
 function wavBlob(buf){
@@ -642,11 +939,13 @@ $('exp').addEventListener('click',async()=>{
   if(!layers.length){setStatus('Add a layer first.');return}
   ensureCtx();setStatus('Rendering mix…');
   const bpm=getBpm(),maxLen=Math.max(...layers.map(l=>l.len)),sr=44100;
-  const oc=new OfflineAudioContext(2,Math.ceil((maxLen*60/bpm+1.5)*sr),sr);
-  const m=oc.createGain();m.gain.value=master.gain.value;
-  const cp=oc.createDynamicsCompressor();cp.threshold.value=-14;cp.knee.value=12;cp.ratio.value=5;cp.attack.value=.003;cp.release.value=.15;
-  m.connect(cp);cp.connect(oc.destination);
-  const outs=new Map();layers.forEach(L=>{const g=oc.createGain();g.gain.value=L.vol;g.connect(m);outs.set(L,g)});
+  const solo=layers.some(l=>l.solo),audible=L=>!L.mute&&(!solo||L.solo);
+  const tail=Math.min(12,1.5+Math.max(fxTail(masterFx),...layers.filter(audible).map(L=>fxTail(L.fx))));
+  const oc=new OfflineAudioContext(2,Math.ceil((maxLen*60/bpm+tail)*sr),sr);
+  await loadGate(oc);
+  const mc=makeChain(oc,masterFx,MASTER_FX,false,true,()=>bpm);mc.output.connect(oc.destination);mc.setVol($('mvol').value/100);
+  const outs=new Map();
+  layers.forEach(L=>{const ch=makeChain(oc,L.fx,TRACK_FX,false,false,()=>bpm);ch.output.connect(mc.input);ch.setVol(audible(L)?L.vol:0);outs.set(L,ch.input)});
   scheduleRange(oc,L=>outs.get(L),null,0,maxLen,.05,bpm,false);
   const buf=await oc.startRendering();
   try{
@@ -658,7 +957,7 @@ $('exp').addEventListener('click',async()=>{
     catch(e2){setStatus('Saving was not allowed here. Open the standalone HTML file to export a WAV.')}
   }
 });
-window.__studio={layers,T};
+window.__studio={layers,T,masterFx,get mch(){return mch},get ac(){return ac}};
 })();
 </script>
 </body>
